@@ -8,6 +8,8 @@ const clock = (s) => new Date(s * 1000).toLocaleTimeString([], { hour: '2-digit'
 const deg = (d) => `${String(Math.round(d) % 360).padStart(3, '0')}°`
 // a wind's angle off the bow as the bridge says it: green to starboard, red to port
 const offBow = (r) => (r === 0 ? 'ahead' : r === 180 ? 'astern' : r < 180 ? `Green ${r}°` : `Red ${360 - r}°`)
+// a datetime-local input's value, in local time
+const forInput = (ms) => (ms == null ? '' : new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16))
 const place = ([lng, lat]) => `${Math.abs(lat).toFixed(2)}°${lat < 0 ? 'S' : 'N'} ${Math.abs(lng).toFixed(2)}°${lng < 0 ? 'W' : 'E'}`
 
 // a leg's dynamic under-keel clearance (backend/routes.py ukc), with its working on hover
@@ -34,6 +36,8 @@ function UkcCell({ u, goTo }) {
 export function PassagePanel({ route, setRoute, voyage, setVoyage, findings, setFindings, goTo, note }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
+  const [arriveBy, setArriveBy] = useState(null) // ms
+  const [window_, setWindow] = useState(null) // backend/routes.py arrive's answer, for arriveBy
   if (route.waypoints.length < 2) return <p className={note}>Open or plan a route in Routes, then work out its passage here.</p>
 
   const workOut = async () => {
@@ -44,6 +48,27 @@ export function PassagePanel({ route, setRoute, voyage, setVoyage, findings, set
       setVoyage(v)
       setFindings(checked.findings)
       setRoute((now) => ({ ...now, warningsSeen: checked.warningsSeen, ...(now.myVessel ? { passage: { name: 'Planned route', timeline: v.timeline, for: now.waypoints } } : {}) }))
+    } catch (e) {
+      setProblem(e.message)
+    }
+    setBusy(false)
+  }
+  // the arrival window: when to leave, or what speed to make, to be at the end at arriveBy
+  const workOutWindow = async () => {
+    setBusy(true)
+    setProblem('')
+    try {
+      const res = await fetch('/api/routes/arrive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          route: { ...route, weather: undefined, passage: undefined, departure: route.departure != null ? route.departure / 1000 : null },
+          at: arriveBy / 1000,
+          length: route.myVessel?.lbp ?? 150,
+        }),
+      })
+      if (!res.ok) throw new Error((await res.json()).detail ?? 'Arrival window could not be worked out')
+      setWindow(await res.json())
     } catch (e) {
       setProblem(e.message)
     }
@@ -122,6 +147,47 @@ export function PassagePanel({ route, setRoute, voyage, setVoyage, findings, set
           <p className={note}>In force within 2 nm of the cross-track limits at ETA. NEW marks those since this route was last checked.</p>
         </section>
       )}
+
+      <section aria-label="Arrival window" className="flex flex-col gap-1 text-xs">
+        <h3 className="font-medium">Arrival window</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2">
+            <span className="text-slate-400">Arrive by</span>
+            <input
+              type="datetime-local"
+              value={forInput(arriveBy)}
+              onChange={(e) => (setArriveBy(e.target.value ? new Date(e.target.value).getTime() : null), setWindow(null))}
+              className="rounded bg-slate-950 px-2 py-1 text-slate-100"
+            />
+          </label>
+          <button type="button" className={button} disabled={busy || arriveBy == null} onClick={workOutWindow}>
+            Work out
+          </button>
+        </div>
+        {window_ && window_.arrive * 1000 === arriveBy && (
+          <div className="flex flex-col gap-1 tabular-nums">
+            <p>
+              Leave by <span className="text-sky-200">{localTime(window_.leave * 1000)}</span> at the planned speeds
+              {window_.leave * 1000 < Date.now() && <span className="text-red-300"> (already past)</span>}.{' '}
+              <button type="button" className="rounded px-1 text-orange-200 underline hover:text-orange-100" onClick={() => setRoute((now) => ({ ...now, departure: Math.round(window_.leave / 60) * 60000 }))}>
+                Use as departure
+              </button>
+            </p>
+            {/* (worked out from the departure as it was: once that's changed, it no longer holds) */}
+            {(route.departure == null || Math.abs(route.departure / 1000 - window_.departure) < 60) && <p>
+              Or from {route.departure != null ? 'the planned departure' : 'now'}, {localTime(window_.departure * 1000)}:{' '}
+              {window_.speed != null ? (
+                <span>
+                  make <span className="text-sky-200">{window_.speed} kn</span> on every leg.
+                </span>
+              ) : (
+                <span className="text-red-300">no speed from 3 to 25 kn arrives on time.</span>
+              )}
+            </p>}
+            <p className={note}>{window_.note}</p>
+          </div>
+        )}
+      </section>
 
       {voyage && (
         <section aria-label="Sun and compass" className="flex flex-col gap-1 text-xs">

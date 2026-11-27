@@ -65,4 +65,21 @@ assert beam["speed"] == 23.3 and 270 < beam["relative"] < 315, beam
 assert routes.deck_wind(0, 90, 45, 10) == {"speed": 10.0, "relative": 0, "bft": 3}
 assert routes.deck_wind(None, 90, 0, 10) is None
 
+# the arrival window, with a sea that slows her 1 kn after t = 10 h: 100 nm at 10 kn to arrive at 20 h leaves at about 9 h
+# (the first 1 h at 10 kn, then 9 kn: 10 + 9 * 10 = 100); from a 0 h departure, 5 kn plus the 1 kn loss makes it
+def sail(r):
+    knots = float(r["speed"])
+    t, nm = r["departure"], 100.0
+    while nm > 0:
+        v = knots - (1 if t >= 36000 else 0)
+        step = min(nm, v * 0.01)
+        nm -= step
+        t += step / v * 3600
+    return t
+window = routes.arrive({"speed": 10, "departure": 0, "waypoints": [{"lng": 0, "lat": 0}, {"lng": 1, "lat": 0, "leg": {"speed": 7}}]},
+                       20 * 3600, sail=sail)
+assert abs(window["leave"] - 9 * 3600) < 120 and not window["late"], window
+assert window["speed"] is not None and 5.4 < window["speed"] < 5.6, window  # (100 nm in 20 h: 5 kn, then 4 kn in the sea)
+assert routes.arrive({"speed": 10, "departure": 0, "waypoints": []}, 3600, sail=sail)["speed"] is None  # (no speed makes 1 h)
+
 print("ok")

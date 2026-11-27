@@ -291,6 +291,16 @@ def post_route_voyage(route_: dict = Body(..., alias="route"), vessel: dict = Bo
         raise HTTPException(503, "Chart along the route could not be read")
 
 
+@app.post("/api/routes/arrive", dependencies=[Depends(same_site)])
+def post_route_arrive(route_: dict = Body(..., alias="route"), at: float = Body(...), length: float = Body(default=150, gt=0)):
+    """To be at the route's end at a time: when to leave at the planned speeds, or what speed to make from the
+    planned departure."""
+    waypoints = route_.get("waypoints")
+    if not isinstance(waypoints, list) or not 2 <= len(waypoints) <= 500:
+        raise HTTPException(422, "Route must have 2 to 500 waypoints")
+    return routes.arrive(route_, at, length)
+
+
 @app.post("/api/routes/weather", dependencies=[Depends(same_site)])
 def post_route_weather(route_: dict = Body(..., alias="route"), my: dict = Body(default={})):
     """Weather routing: the fastest, the most comfortable and the planned way from the route's first waypoint to its

@@ -847,6 +847,38 @@ def ukc(route_: dict, vessel: dict, legs: list, timeline: list) -> list:
     return out
 
 
+# --- the arrival window: to be at the end at a set time, when to leave, or what speed to make
+
+SLOWEST, FASTEST = 3.0, 25.0  # knots: the speeds a required speed is looked for between
+ARRIVE_TRIES = 6  # departures tried, each from the last one's passage time: the forecast shifts as she leaves later
+SPEED_TRIES = 12  # halvings of the speed range: to well under 0.01 kn
+
+
+def arrive(route_: dict, at: float, length: float = 150, sail=None) -> dict:
+    """To arrive at the last waypoint at a time (s): when to leave at the planned speeds, and what one speed to make on
+    every leg from the planned departure (now, if none). Both through the forecast, as voyage() sails them. The speed is
+    None if even FASTEST or SLOWEST can't make the time."""
+    sail = sail or (lambda r: voyage(r, {"length": length})["arrival"])
+    leave = at
+    for _ in range(ARRIVE_TRIES):
+        took = sail({**route_, "departure": leave}) - leave
+        if abs(leave + took - at) < 60:
+            break
+        leave = at - took
+    start = float(time.time() if route_.get("departure") is None else route_["departure"])
+    even = lambda knots: sail({**route_, "departure": start, "speed": knots,
+                               "waypoints": [{**w, "leg": {k: v for k, v in (w.get("leg") or {}).items() if k != "speed"}} for w in route_["waypoints"]]})
+    speed = None
+    if even(FASTEST) <= at <= even(SLOWEST):
+        low, high = SLOWEST, FASTEST
+        for _ in range(SPEED_TRIES):
+            mid = (low + high) / 2
+            low, high = (mid, high) if even(mid) > at else (low, mid)
+        speed = round(high, 1)
+    return {"arrive": at, "leave": leave, "departure": start, "speed": speed,
+            "late": start > leave, "note": "Through the forecast, with each leg's speed loss in waves and current; past the forecast, at the speed ordered."}
+
+
 # --- weather routing: three ways from the start to the end through the forecast, by isochrones
 
 ISO_HOURS = 3.0  # between isochrones
