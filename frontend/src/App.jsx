@@ -1474,8 +1474,16 @@ export default function App() {
             Source:{' '}
             <a href="https://www.sealagom.com/" target="_blank" rel="noreferrer" className={link}>
               SeaLagom
+            </a>
+            , UK Hydrographic Office, and NAVTEX radio decoded by{' '}
+            <a href="https://www.qsl.net/pa2ohh/navtex.htm" target="_blank" rel="noreferrer" className={link}>
+              PA2OHH
             </a>{' '}
-            and UK Hydrographic Office.{warnings?.checked ? ` Checked ${new Date(warnings.checked * 1000).toLocaleTimeString()}.` : ' Updated hourly.'}
+            and through public{' '}
+            <a href="http://kiwisdr.com/public/" target="_blank" rel="noreferrer" className={link}>
+              KiwiSDR
+            </a>{' '}
+            receivers.{warnings?.checked ? ` Checked ${new Date(warnings.checked * 1000).toLocaleTimeString()}.` : ' Updated hourly.'}
           </p>
         </>
       ),
@@ -1702,6 +1710,11 @@ export default function App() {
             {picked.issued && `, issued ${new Date(picked.issued * 1000).toLocaleDateString()}`}
             {picked.ends && `, ends ${new Date(picked.ends * 1000).toLocaleDateString()}`}
           </p>
+          {picked.heard && (
+            <p className="text-xs text-slate-400">
+              Received by NAVTEX radio, last heard {new Date(picked.heard * 1000).toLocaleString()}. Characters lost to noise show as _.
+            </p>
+          )}
           {picked.placedBy && (
             <p className="text-xs text-amber-300">No position given. Shown approximately at {picked.placedBy}, as named in the text.</p>
           )}
@@ -1728,7 +1741,7 @@ export default function App() {
           )}
           <p className="break-words whitespace-pre-wrap text-slate-200">{picked.text}</p>
           <a href={picked.url} target="_blank" rel="noreferrer" className="text-cyan-300 underline">
-            View on {picked.url.includes('sealagom') ? 'SeaLagom' : 'UKHO website'}
+            View on {picked.url.includes('sealagom') ? 'SeaLagom' : picked.url.includes('pa2ohh') ? 'PA2OHH NAVTEX' : 'UKHO website'}
           </a>
         </section>
       )}

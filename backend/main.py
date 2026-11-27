@@ -29,6 +29,7 @@ import berths
 import charts
 import currents
 import fleet
+import navtex
 import navwarnings
 import route
 import routes
@@ -48,6 +49,7 @@ search_turn = threading.Lock()
 async def lifespan(app: FastAPI):
     threading.Thread(target=sync.run, daemon=True).start()
     threading.Thread(target=navwarnings.run, daemon=True).start()
+    threading.Thread(target=navtex.run, daemon=True).start()  # (NAVTEX through public KiwiSDRs)
     threading.Thread(target=fleet.run, daemon=True).start()
     yield
 

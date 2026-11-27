@@ -6,6 +6,7 @@ becomes a category, by what it talks about, and shapes: areas, as rings of [lon,
 minute or so to go through, so that happens in the background, and the last warnings stand meanwhile."""
 import collections
 import datetime
+import difflib
 import email.utils
 import html
 import json
@@ -20,6 +21,8 @@ from pathlib import Path
 
 import pyogrio
 import shapely
+
+import navtex
 
 SITE = "https://www.sealagom.com"
 UKHO = "https://msi.admiralty.co.uk/RadioNavigationalWarnings"  # all of NAVAREA I and its coastal WZ warnings in force
@@ -104,6 +107,17 @@ WHEN = (
 DATE = re.compile(WHEN)
 CANCELLED = re.compile(rf"CANCEL\b[^.]{{0,70}}?THIS (?:MSG|MESSAGE|WARNING|PARAGRAPH|PARA)\b\D{{0,12}}{WHEN}")
 RUNS_TO = re.compile(rf"(?:\bTO|\bA|\bUNTILL?|\bTILL|\bTHRU|\bTHROUGH)\s+{WHEN}")
+
+# NAVTEX as heard on 518 kHz and decoded by PA2OHH, a radio amateur in the Netherlands: the coastal warnings for
+# north-west Europe, the Mediterranean and the Black Sea that never reach a NAVAREA feed. One page a weekday, a week kept.
+PA2OHH = "https://www.qsl.net/pa2ohh/navtex/{}navtexall.htm"
+NAVTEX_KINDS = "ADJL"  # navigational warnings (and L, more of them), search and rescue and piracy, satellite navigation
+NAVTEX_HEARD = 24 * 3600  # s: one in force goes out every 4 hours, so one not heard for a day has been dropped
+NAVTEX_SAME = 0.6  # alike: copies of one message, however garbled (two stations can share a letter and a number)
+NAVTEX_MESSAGE = re.compile(r"\[(\d{8}-\d\d:\d\d:\d\d)\][^\n]*\n\s*ZCZC (([A-Z])([A-Z])(\d\d))\s.*?\n---\n(.*?)(?:NNNN|$)", re.DOTALL)
+GARBLED = "Too Many Consecutive Error"
+DTG = re.compile(r"\d{6} ?UTC [A-Z]{3} \d\d$")  # (the time it was written, often its first line)
+NAVTEX_SITE = "https://www.qsl.net/pa2ohh/navtex.htm"
 
 WARNING_ROW = re.compile(
     r'id="Reference_(\d+)"[^>]*>\s*(.*?)\s*</td>.*?id="DateTimeGroupRnwFormat_\1"[^>]*>\s*(.*?)\s*</td>.*?<pre[^>]*>(.*?)</pre>',
@@ -332,6 +346,49 @@ def ukho_items(page: str) -> list:
     return items
 
 
+def pa2ohh_copies(pages: list) -> list:
+    """The NAVTEX messages on PA2OHH's pages: (when heard, id, text)."""
+    copies = []
+    for page in pages:
+        page = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", page)))
+        for when, ident, _, _, _, text in NAVTEX_MESSAGE.findall(page):
+            when = datetime.datetime.strptime(when, "%Y%m%d-%H:%M:%S").replace(tzinfo=datetime.UTC).timestamp()
+            copies.append((when, ident, text.strip()))
+    return copies
+
+
+def navtex_items(copies: list) -> list:
+    """The NAVTEX warnings heard in the last day, shaped like a feed's: each message once, from its cleanest copy
+    (each is sent every 4 hours, heard by PA2OHH and through KiwiSDRs, and noise garbles some), marked when first and
+    last heard. Copies are (when, id, text)."""
+    heard = collections.defaultdict(list)  # id: [(when, text)]
+    for when, ident, text in copies:
+        if ident[1] in NAVTEX_KINDS:
+            heard[ident].append((when, text))
+    newest = max((when for copies in heard.values() for when, _ in copies), default=0)
+    items = []
+    for ident, copies in heard.items():
+        messages = []  # [[copies of one message]]
+        for copy in sorted(copies):
+            alike = next((m for m in messages if difflib.SequenceMatcher(None, m[0][1], copy[1]).quick_ratio() >= NAVTEX_SAME), None)
+            alike.append(copy) if alike else messages.append([copy])
+        for message in messages:
+            if message[-1][0] < newest - NAVTEX_HEARD:
+                continue  # no longer broadcast: cancelled or run out
+            text = min((t for _, t in message), key=lambda t: (t.count(GARBLED) * 50 + t.count("_"), -len(t)))
+            text = text.replace(f"- {GARBLED}", "").replace(GARBLED, "").strip()
+            first = next((line.strip() for line in text.splitlines() if re.search(r"[A-Z]{3}", line) and not DTG.match(line.strip())), "")
+            items.append({
+                "feed": "navtex",
+                "title": f"NAVTEX {ident}" + (f" {first}" if first else ""),
+                "url": f"{NAVTEX_SITE}#{ident}-{int(message[0][0])}",
+                "text": text,
+                "issued": message[0][0],
+                "heard": message[-1][0],
+            })
+    return items
+
+
 def official_first(items: list) -> list:
     """The UKHO's word over SeaLagom's copies of its warnings, so that one it has cancelled goes at once."""
     if not any(item["feed"] == "ukho" for item in items):
@@ -344,12 +401,21 @@ def refresh() -> None:
     try:
         listing = get(f"{SITE}/coastal/").decode("utf-8", "replace")
         coastal = sorted({int(n) for n in re.findall(r"/coastal/(\d+)/", listing)})
-        feeds = ["ukho"] + [f"navarea/{n}" for n in NAVAREAS] + [f"coastal/{n}" for n in coastal]
+        feeds = ["ukho", "navtex"] + [f"navarea/{n}" for n in NAVAREAS] + [f"coastal/{n}" for n in coastal]
         items, failed = [], set()
         for feed in feeds:
             time.sleep(PAUSE)
             try:
-                items += ukho_items(get(UKHO).decode("utf-8", "replace")) if feed == "ukho" else feed_items(feed)
+                if feed == "ukho":
+                    items += ukho_items(get(UKHO).decode("utf-8", "replace"))
+                elif feed == "navtex":  # PA2OHH's, and what the KiwiSDRs heard (navtex.py)
+                    copies = [(m["when"], m["ident"], m["text"]) for m in navtex.heard()]
+                    try:
+                        copies += pa2ohh_copies([get(PA2OHH.format(day)).decode("utf-8", "replace") for day in range(7)])
+                    finally:
+                        items += navtex_items(copies)
+                else:
+                    items += feed_items(feed)
             except (OSError, ET.ParseError, ValueError, TypeError):
                 failed.add(feed)
         items = official_first(items + [item for item in found["items"] or [] if item["feed"] in failed])
@@ -365,6 +431,8 @@ def refresh() -> None:
 def source(item: dict) -> str:
     if item["feed"] == "ukho":
         return "NAVAREA I" if item["title"].startswith("NAVAREA") else "UK coastal"
+    if item["feed"] == "navtex":
+        return "NAVTEX"
     kind, number = item["feed"].split("/")
     return f"NAVAREA {ROMAN[int(number) - 1]}" if kind == "navarea" else "Coastal"
 
@@ -373,9 +441,16 @@ def read(items: list) -> dict:
     """Saved warnings still in force, as the viewer wants them: each one once, however many feeds carried it."""
     warnings, by_name, spread = {}, [], collections.defaultdict(list)
     now = time.time()
-    for item in items:
+    known = set()  # positions of the feeds' warnings, to know NAVTEX's repeats of them
+    for item in sorted(items, key=lambda item: item["feed"] == "navtex"):
         if item["url"] in warnings:
             continue
+        if item["feed"] == "navtex":
+            spots = {(round(lon, 2), round(lat, 2)) for lon, lat in positions(item["text"].upper())}
+            if spots and spots <= known:
+                continue
+        else:
+            known |= {(round(lon, 2), round(lat, 2)) for lon, lat in positions(item["text"].upper())}
         text = item["text"].upper()
         kind = category(text)
         end = ends(text, item["issued"])
@@ -393,6 +468,8 @@ def read(items: list) -> dict:
             "text": item["text"],
             "shapes": shapes(text),
         }
+        if "heard" in item:
+            warning["heard"] = item["heard"]
         if warning["shapes"]:
             spread[item["feed"]] += [p for s in warning["shapes"] for p in s.get("ring", [s.get("point")])]
         else:

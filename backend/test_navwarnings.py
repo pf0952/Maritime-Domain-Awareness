@@ -156,4 +156,21 @@ named = {**now_item, "feed": "coastal/127", "url": "named", "text": "BULGARIA. B
 assert nw.read([named])["warnings"][0]["placedBy"] == "Burgas"
 nw.places["names"] = None
 
+# NAVTEX as PA2OHH posts it: the cleanest of a message's copies, one no longer repeated dropped, weather left out,
+# and one that only repeats a feed's warning shown once
+def heard(when, ident, kind, body):
+    return f"[{when}] [SN60-NA40-PK2]<br>\nZCZC {ident}<br>\nSTATION: A<br>\nMESSAGE: 1<br>\nCATEGORY: {kind} - x<br>\n---<br>\n{body}NNNN<br>\n------------------------------------------------<br>\n"
+firing = "241200 UTC NOV 26<br>\nAVURNAV BREST 433/26<br>\nFIRING AREA BOUNDED BY:<br>\n47-46.4N 005-00.0W<br>\n47-48.3N 005-38.1W<br>\n47-40.9N 005-55.1W<br>\n"
+page = (heard("20261124-00:00:00", "AA34", "A", firing.replace("005-38.1W", "0_5-3_.1W") + "- Too Many Consecutive Error")
+        + heard("20261124-04:00:00", "AA34", "A", firing)
+        + heard("20261122-04:00:00", "AA20", "A", "WRECK 50-10.0N 001-00.0W<br>\n")
+        + heard("20261124-04:10:00", "AE11", "E", "FORECAST<br>\n"))
+items = nw.navtex_items(nw.pa2ohh_copies([page]))
+assert [i["title"] for i in items] == ["NAVTEX AA34 AVURNAV BREST 433/26"], items
+assert "0_5" not in items[0]["text"] and items[0]["heard"] - items[0]["issued"] == 4 * 3600
+placed = nw.read([{**items[0], "issued": time.time()}])["warnings"][0]
+assert placed["source"] == "NAVTEX" and len(placed["shapes"]) == 1 and "ring" in placed["shapes"][0]
+same = {**now_item, "feed": "navarea/2", "url": "n2", "text": firing.replace("<br>\n", " ")}
+assert [w["source"] for w in nw.read([same, {**items[0], "issued": time.time()}])["warnings"]] == ["NAVAREA II"]
+
 print("ok")
