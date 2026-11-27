@@ -141,7 +141,11 @@ def read_cell(name: str, version) -> dict:
         for g, clear, closed, name in zip(frame.geometry, frame["VERCLR"], frame["VERCCL"], frame["OBJNAM"]):
             c = clear if clear is not None and not np.isnan(clear) else closed
             bridges.append((g, None if c is None or np.isnan(c) else float(c), name if isinstance(name, str) else None))
-    return {"water": water, "soundings": soundings, "land": land, "hazards": hazards, "restricted": restricted, "bridges": bridges}
+    quality = charts.polygons(path, "M_QUAL", ("CATZOC",))
+    quality = [(g, int(z) if z is not None and not np.isnan(z) else None) for g, z in zip(quality.geometry, quality["CATZOC"])]
+    dredged = charts.polygons(path, "DRGARE").geometry.to_list()
+    return {"water": water, "soundings": soundings, "land": land, "hazards": hazards, "restricted": restricted, "bridges": bridges,
+            "quality": quality, "dredged": dredged}
 
 
 def depth_kind(shallow: float | None, deep: float | None, wanted: float) -> int:
@@ -672,6 +676,113 @@ def voyage(route_: dict, vessel: dict | None = None) -> dict:
         my = vessel["my"]
         motions_on(timeline, {**ship, "depth": my.get("depth")}, my.get("cargo") or [], float(my.get("lcf") or ship["lbp"] / 2),
                    float(my.get("kg") or 0))
+    if vessel.get("draught"):
+        out["ukc"] = ukc(route_, vessel, legs, timeline)
+    return out
+
+
+# --- dynamic under-keel clearance: each leg's least depth, less what squat, motion and survey doubt take of it
+
+CATZOC = {1: ("A1", 0.5, 0.01), 2: ("A2", 1.0, 0.02), 3: ("B", 1.0, 0.02), 4: ("C", 2.0, 0.05)}  # depth error: m + share of depth
+SQUAT_OPEN = 100  # Barrass: squat (m) = Cb · V² (knots) / this in open water, twice that in a channel
+CB = 0.8  # block coefficient when her displacement isn't to hand
+SEA_WATER = 1.025
+
+
+def depth_doubt(catzoc: int | None, depth: float) -> tuple:
+    """How far the charted depth may be out, by the survey's zone of confidence (S-57 CATZOC), and its name. D and
+    unassessed have no figure: C's is used, and said."""
+    name, fixed, share = CATZOC.get(catzoc, ("D" if catzoc == 5 else "U", *CATZOC[4][1:]))
+    return name, fixed + share * max(depth, 0.0)
+
+
+def squat(cb: float, knots: float, confined: bool) -> float:
+    return cb * knots ** 2 / SQUAT_OPEN * (2 if confined else 1)
+
+
+def sinkage(motion: dict | None, beam: float, lbp: float) -> float:
+    """How far her keel may go down in the waves: heave and the deeper of roll at the bilge and pitch at the ends, each
+    the greatest to expect (motions.MOST_EXPECTED times significant). Adding them is on the safe side."""
+    import motions
+
+    if not motion:
+        return 0.0
+    most = lambda k: motions.MOST_EXPECTED * motion[k]
+    return most("heave") + max(beam / 2 * math.sin(math.radians(most("roll"))), lbp / 2 * math.sin(math.radians(most("pitch"))))
+
+
+def net_ukc(depth: float, tide: float, draught: float, doubt: float, squat_m: float, sink: float) -> float:
+    return depth - doubt + tide - draught - squat_m - sink
+
+
+def least_depth(a: list, b: list, xtd: float, great: bool):
+    """The least charted depth within a leg's cross-track limits, where it is, its zone of confidence, and whether the
+    leg runs through a dredged channel. None for the depth if no NOAA chart covers the leg."""
+    line, band = corridor(a, b, xtd, great)
+    least, at, quality, confined = None, None, None, False
+    for name, own in charted(band):
+        here = band.intersection(own)
+        if here.is_empty:
+            continue
+        data = cell(name)
+        found = [(d1, g.intersection(here).representative_point()) for g, d1, _ in data["water"] if d1 is not None and g.intersects(here)]
+        spots = data["soundings"]
+        if len(spots):
+            spots = spots[shapely.contains_xy(here, spots[:, 0], spots[:, 1])]
+            if len(spots):
+                s = spots[spots[:, 2].argmin()]
+                found.append((float(s[2]), shapely.Point(s[:2])))
+        found += [(s, g.representative_point()) for g, s, _, _ in data["hazards"] if s is not None and g.intersects(here)]
+        confined = confined or any(g.intersects(here) for g in data["dredged"])
+        if found:
+            d, p = min(found, key=lambda f: f[0])
+            if least is None or d < least:
+                least, at = d, p
+                quality = next((z for g, z in data["quality"] if g.contains(p)), None)
+    return least, at, quality, confined, line
+
+
+def ukc(route_: dict, vessel: dict, legs: list, timeline: list) -> list:
+    """Each leg's under-keel clearance at its least charted depth, at the time she passes it: depth less its survey
+    doubt, plus the predicted tide, less her draught, squat at her speed through the water, and her sinkage in the
+    forecast waves; against the least clearance wanted (the route's UKC). A leg outside NOAA's charts has no verdict."""
+    draught, wanted = float(vessel["draught"]), float(vessel.get("ukc") or 0)
+    my = vessel.get("my") or {}
+    lbp, beam = float(my.get("lbp") or vessel.get("length") or 150), float(my.get("beam") or 0)
+    cb = CB
+    if my.get("displacement") and beam and my.get("draught"):
+        cb = min(0.9, max(0.5, float(my["displacement"]) / (SEA_WATER * lbp * beam * float(my["draught"]))))
+    waypoints = route_.get("waypoints") or []
+    out = []
+    for i, (a, b) in enumerate(zip(waypoints, waypoints[1:])):
+        leg_ = b.get("leg") or {}
+        xtd = float(leg_.get("xtd") or route_.get("xtd") or XTD)
+        depth, at, catzoc, confined, line = least_depth([a["lng"], a["lat"]], [b["lng"], b["lat"]], xtd, leg_.get("geometry") == "great")
+        if depth is None:
+            out.append({"leg": i, "depth": None, "ok": None, "notes": ["Outside NOAA charts: not checked"]})
+            continue
+        sailed = legs[i]
+        when = sailed["depart"] + line.project(at, normalized=True) * (sailed["arrive"] - sailed["depart"])
+        samples = [s for s in timeline if s["leg"] == i]
+        knots = max((s["stw"] for s in samples), default=sailed["order"])
+        motion = max((s["motion"] for s in samples if s.get("motion") and s.get("forecast")), key=lambda m: m["roll"] + m["pitch"], default=None)
+        tide, _ = tide_at(at.x, at.y, when)
+        zone, doubt = depth_doubt(catzoc, depth)
+        sq, sink = squat(cb, knots, confined), sinkage(motion, beam, lbp) if beam else 0.0
+        net = net_ukc(depth, tide or 0.0, draught, doubt, sq, sink)
+        notes = []
+        if tide is None:
+            notes.append("No tide prediction: chart datum used")
+        if catzoc not in CATZOC:
+            notes.append(f"Survey zone {zone}: zone C's depth error used")
+        if not motion:
+            notes.append("No motion allowance: select an own vessel" if not my else "No motion allowance: beyond the forecast")
+        if cb == CB:
+            notes.append(f"Block coefficient {CB} assumed")
+        out.append({"leg": i, "depth": round(depth, 1), "at": [round(at.x, 6), round(at.y, 6)], "when": when,
+                    "tide": None if tide is None else round(tide, 2), "zone": zone, "doubt": round(doubt, 2),
+                    "squat": round(sq, 2), "confined": confined, "knots": round(knots, 1), "sinkage": round(sink, 2),
+                    "net": round(net, 2), "wanted": wanted, "ok": net >= wanted, "notes": notes})
     return out
 
 

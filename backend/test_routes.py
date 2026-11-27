@@ -30,4 +30,16 @@ line, band = routes.corridor([-74.0, 40.0], [-73.9, 40.0], 0.1, False)
 wide = (band.bounds[3] - band.bounds[1]) * 60
 assert math.isclose(wide, 0.2, rel_tol=0.05), wide
 
+# dynamic UKC: Barrass squat, twice in a channel; survey doubt by zone; sinkage from roll at the bilge or pitch at the ends
+assert math.isclose(routes.squat(0.8, 10, False), 0.8)
+assert math.isclose(routes.squat(0.8, 10, True), 1.6)
+assert routes.depth_doubt(1, 20) == ("A1", 0.7)
+assert routes.depth_doubt(4, 20) == ("C", 3.0)
+assert routes.depth_doubt(None, 20) == ("U", 3.0)  # (unassessed: zone C's error, the notes say so)
+assert routes.sinkage(None, 32, 200) == 0
+sink = routes.sinkage({"roll": 2.0, "pitch": 0.5, "heave": 0.3}, 32, 200)  # 3.72° roll at 16 m, 0.93° pitch at 100 m
+assert math.isclose(sink, 0.558 + 100 * math.sin(math.radians(0.93)), rel_tol=0.01), sink
+# 14 m charted (zone B: 1.28 m), +1.5 m tide, 11 m draught, 0.8 m squat, 0.5 m sinkage: 1.92 m net
+assert math.isclose(routes.net_ukc(14, 1.5, 11, routes.depth_doubt(3, 14)[1], 0.8, 0.5), 1.92)
+
 print("ok")

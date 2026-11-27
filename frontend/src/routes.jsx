@@ -233,6 +233,27 @@ const forInput = (ms) => (ms == null ? '' : new Date(ms - new Date(ms).getTimezo
 // route and setRoute: the one open; mode and setMode: 'edit' (clicks lay waypoints), 'plan' (clicks set a start and
 // end), or null; planEnds: the start and end clicked so far; findings: the last check's, and setFindings; picked: the
 // waypoint picked on the map; goTo([lng, lat]): moves the map there
+// a leg's dynamic under-keel clearance (backend/routes.py ukc), with its working on hover
+function UkcCell({ u, goTo }) {
+  if (!u) return <td />
+  if (u.depth == null) return <td className="text-right text-slate-500" title={u.notes.join('. ')}>–</td>
+  const working = [
+    `Least depth ${u.depth} m (zone ${u.zone}, −${u.doubt} m)`,
+    `tide ${u.tide == null ? 'none' : `+${u.tide} m`} at ${localTime(u.when * 1000)}`,
+    `squat −${u.squat} m at ${u.knots} kn${u.confined ? ' (channel)' : ''}`,
+    `sinkage −${u.sinkage} m`,
+    `net ${u.net} m, ${u.wanted} m wanted`,
+    ...u.notes,
+  ].join('\n')
+  return (
+    <td className="text-right">
+      <button type="button" title={working} onClick={() => goTo(u.at)} className={`hover:underline ${u.ok ? 'text-emerald-300' : 'text-red-300'}`}>
+        {u.net.toFixed(1)}
+      </button>
+    </td>
+  )
+}
+
 export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanEnds, findings, setFindings, picked, setPicked, goTo, note }) {
   const [kept, setKept] = useState({})
   const [busy, setBusy] = useState('')
@@ -321,7 +342,7 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
       const res = await fetch('/api/routes/voyage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ route: { ...route, weather: undefined, passage: undefined, departure: route.departure != null ? route.departure / 1000 : null }, vessel: { length: route.myVessel?.lbp ?? 150, my: route.myVessel } }),
+        body: JSON.stringify({ route: { ...route, weather: undefined, passage: undefined, departure: route.departure != null ? route.departure / 1000 : null }, vessel: { ...vesselFor(route.vessel), length: route.myVessel?.lbp ?? 150, my: route.myVessel } }),
       })
       if (!res.ok) throw new Error((await res.json()).detail ?? 'Forecast could not be loaded')
       const v = await res.json()
@@ -548,6 +569,7 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
                 <th className="pl-2 font-normal">Sailing</th>
                 <th className="pl-1 font-normal">kn</th>
                 <th className="text-right font-normal">ETA</th>
+                {voyage?.ukc && <th className="text-right font-normal" title="Net under-keel clearance at the leg's least charted depth">UKC</th>}
               </tr>
             </thead>
             <tbody>
@@ -575,6 +597,7 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
                       <span className={voyage.legs[leg.index - 1].beyond_forecast ? 'text-slate-400' : 'text-sky-200'}>{localTime(voyage.legs[leg.index - 1].arrive * 1000)}</span>
                     ) : leg.eta ? localTime(leg.eta) : '–'}
                   </td>
+                  {voyage?.ukc && <UkcCell u={voyage.ukc[leg.index - 1]} goTo={goTo} />}
                 </tr>
               ))}
             </tbody>
@@ -660,6 +683,12 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
                 Clear
               </button>
             </div>
+          )}
+          {voyage?.ukc && (
+            <p className={note}>
+              UKC: least charted depth within the cross-track limits, less its survey error (CATZOC), plus predicted tide, less draught, squat
+              (Barrass, doubled in dredged channels) and wave sinkage; red is under the {route.vessel.ukc || 0} m wanted. Hover a figure for its working.
+            </p>
           )}
           {voyage && <p className={note}>ETAs in blue include forecast wave and current effects. {voyage.note}</p>}
         </section>

@@ -281,11 +281,14 @@ def get_port_approach(lng: float = Query(ge=-180, le=180), lat: float = Query(ge
 @app.post("/api/routes/voyage", dependencies=[Depends(same_site)])
 def post_route_voyage(route_: dict = Body(..., alias="route"), vessel: dict = Body(default={})):
     """The route sailed through the forecast: each leg's speed, slowed by waves and helped or held back by the
-    current, and its times."""
+    current, its times, and with a draught each leg's dynamic under-keel clearance."""
     waypoints = route_.get("waypoints")
     if not isinstance(waypoints, list) or not 2 <= len(waypoints) <= 500:
         raise HTTPException(422, "Route must have 2 to 500 waypoints")
-    return routes.voyage(route_, vessel)
+    try:
+        return routes.voyage(route_, vessel)
+    except UNREADABLE:
+        raise HTTPException(503, "Chart along the route could not be read")
 
 
 @app.post("/api/routes/weather", dependencies=[Depends(same_site)])
