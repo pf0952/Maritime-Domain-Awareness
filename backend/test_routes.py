@@ -42,4 +42,19 @@ assert math.isclose(sink, 0.558 + 100 * math.sin(math.radians(0.93)), rel_tol=0.
 # 14 m charted (zone B: 1.28 m), +1.5 m tide, 11 m draught, 0.8 m squat, 0.5 m sinkage: 1.92 m net
 assert math.isclose(routes.net_ukc(14, 1.5, 11, routes.depth_doubt(3, 14)[1], 0.8, 0.5), 1.92)
 
+# warnings along a route: one in the corridor at the first leg it touches, one ended before she gets there left out,
+# one far off left out; a firing range is a danger
+leg = lambda lng: {"lng": lng, "lat": 40.0, "leg": {"speed": 10}}
+route_ = {"waypoints": [leg(-74.0), leg(-73.0), leg(-72.0)], "departure": 0, "xtd": 0.1}
+box = lambda lng, lat: [[lng - 0.01, lat - 0.01], [lng + 0.01, lat - 0.01], [lng + 0.01, lat + 0.01], [lng - 0.01, lat + 0.01]]
+ws = [{"id": "A", "url": "a", "text": "FIRING\nRANGE", "source": "NAVTEX", "category": "Military", "ends": None, "shapes": [{"ring": box(-72.5, 40.02)}]},
+      {"id": "B", "url": "b", "text": "", "source": "Coastal", "category": "Aids to navigation", "ends": 60, "shapes": [{"point": [-72.5, 40.0]}]},
+      {"id": "C", "url": "c", "text": "", "source": "Coastal", "category": "Hazards", "ends": None, "shapes": [{"point": [-72.5, 41.0]}]},
+      {"id": "D", "url": "d", "text": "BAY RIDGE\nDREDGING\nMORE", "source": "Coastal", "category": "Operations", "ends": None, "shapes": [{"point": [-73.0, 40.0]}]}]
+along = routes.warnings_along(route_, ws)
+assert [(f["id"], f["leg"], f["severity"]) for f in along] == [("d", 0, "caution"), ("a", 1, "danger")], along
+assert along[1]["text"] == "Military: A (NAVTEX)" and along[0]["text"] == "Operations: BAY RIDGE - DREDGING (Coastal)"
+assert along[1]["eta"] > 3600 * 4  # (46 nm at 10 kn before the second leg starts)
+assert len(routes.dedupe_findings(along + [{**along[0], "id": "e"}])) == 3  # (two warnings alike in words are both kept)
+
 print("ok")

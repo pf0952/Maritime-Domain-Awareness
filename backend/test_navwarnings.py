@@ -173,4 +173,7 @@ assert placed["source"] == "NAVTEX" and len(placed["shapes"]) == 1 and "ring" in
 same = {**now_item, "feed": "navarea/2", "url": "n2", "text": firing.replace("<br>\n", " ")}
 assert [w["source"] for w in nw.read([same, {**items[0], "issued": time.time()}])["warnings"]] == ["NAVAREA II"]
 
+# "exercise caution" is advice, not a military exercise
+assert nw.category("DREDGING IN CHANNEL. MARINERS ARE ADVISED TO EXERCISE EXTREME CAUTION") == "Operations"
+assert nw.category("NAVAL EXERCISES IN AREA") == "Military"
 print("ok")

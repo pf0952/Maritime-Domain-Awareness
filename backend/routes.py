@@ -461,7 +461,46 @@ def check(route: dict) -> list:
         for severity, kind, text, where in sorted(issues, key=lambda x: order[x[0]]):
             p = where.representative_point() if not isinstance(where, shapely.Point) else where
             found.append({"leg": i, "severity": severity, "kind": kind, "text": text, "at": [round(p.x, 6), round(p.y, 6)]})
-    return dedupe_findings(found)
+    import navwarnings
+
+    return dedupe_findings(found + warnings_along(route, navwarnings.current()["warnings"]))
+
+
+DANGER_KINDS = ("Military", "Hazards")  # (navwarnings.CATEGORIES' names): firing, mines, wrecks, things adrift
+WARN_MARGIN = 2  # nm beyond a leg's cross-track limits: a warning this near is one to know of
+
+
+def warnings_along(route: dict, warnings: list) -> list:
+    """The navigational warnings in force where the route passes, when it gets there: each at the first leg whose
+    cross-track limits, WARN_MARGIN wider, it reaches, with that leg's ETA. A warning placed by a place it names is
+    only as near as that place."""
+    # (a ring of positions in a line has under four points; one listed out of order crosses itself)
+    shape_of = lambda s: shapely.make_valid(shapely.Polygon(s["ring"]) if len(s.get("ring", [])) >= 4
+                                            else shapely.MultiPoint(s.get("ring") or [s["point"]]))
+    shaped = [(w, shapely.union_all([shape_of(s) for s in w["shapes"]])) for w in warnings if w.get("shapes")]
+    waypoints = route.get("waypoints") or []
+    when = float(route.get("departure") or time.time())
+    found, seen = [], set()
+    for i, (a, b) in enumerate(zip(waypoints, waypoints[1:])):
+        leg = b.get("leg") or {}
+        speed = float(leg.get("speed") or route.get("speed") or SPEED)
+        xtd = float(leg.get("xtd") or route.get("xtd") or XTD)
+        pa, pb = [a["lng"], a["lat"]], [b["lng"], b["lat"]]
+        _, band = corridor(pa, pb, xtd + WARN_MARGIN, leg.get("geometry") == "great")
+        for w, shape in shaped:
+            if w["url"] in seen or (w.get("ends") and w["ends"] < when) or not shape.intersects(band):
+                continue
+            seen.add(w["url"])
+            p = shape.intersection(band).representative_point()
+            how = f", placed by the name {w['placedBy']}" if w.get("placedBy") else ""
+            # (NAVTEX's own title names it; a feed's first two lines are its place and what it is)
+            lines = [line.strip() for line in w["text"].splitlines() if line.strip()]
+            headline = (w["id"] if w["source"] == "NAVTEX" or not lines else " - ".join(lines[:2]))[:110]
+            found.append({"leg": i, "severity": "danger" if w["category"] in DANGER_KINDS else "caution", "kind": "warning",
+                          "text": f"{w['category']}: {headline} ({w['source']}{how})", "at": [round(p.x, 6), round(p.y, 6)], "id": w["url"],
+                          "eta": when})
+        when += rhumb_nm(pa, pb) / speed * 3600
+    return found
 
 
 def bridge_finding(g, clear, name, at, eta, air) -> tuple:
@@ -506,7 +545,7 @@ def dedupe_findings(found: list) -> list:
     route, where it's first entered."""
     seen, out = set(), []
     for f in found:
-        key = (f["kind"], f["text"]) if f["kind"] == "restricted" else (f["leg"], f["kind"], f["text"])
+        key = (f["kind"], f.get("id") or f["text"]) if f["kind"] in ("restricted", "warning") else (f["leg"], f["kind"], f["text"])
         if key not in seen:
             seen.add(key)
             out.append(f)

@@ -3,7 +3,7 @@
 //
 // A route is { name, waypoints, speed, departure, xtd, vessel }. Each waypoint is { lng, lat, name, leg }, and, as in
 // RTZ, its leg is the one that runs to it from the waypoint before: { geometry: 'rhumb' | 'great', speed, xtd }
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { rhumb } from './geo'
 import { currentCondition } from './vessel'
 
@@ -411,7 +411,11 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
         body: JSON.stringify({ ...route, departure: route.departure != null ? route.departure / 1000 : null, vessel: vesselFor(route.vessel) }),
       })
       if (!res.ok) throw new Error((await res.json()).detail ?? 'Route check failed')
-      setFindings(await res.json())
+      // warnings not among those the last check of this route found are marked new; the ones seen are kept with the route
+      const found = await res.json()
+      const seen = route.warningsSeen
+      setFindings(found.map((f) => (f.kind === 'warning' && seen && !seen.includes(f.id) ? { ...f, new: true } : f)))
+      setRoute((now) => ({ ...now, warningsSeen: found.filter((f) => f.kind === 'warning').map((f) => f.id) }))
     })
   const save = () =>
     run('Saving…', async () => {
@@ -444,7 +448,7 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
   }
   const safeName = route.name.replace(/[^\w .-]+/g, '_') || 'route'
   const byLeg = Object.groupBy?.(findings ?? [], (f) => f.leg) ?? {}
-  const counts = (findings ?? []).reduce((c, f) => ({ ...c, [f.severity]: (c[f.severity] ?? 0) + 1 }), {})
+  const counts = (findings ?? []).filter((f) => f.kind !== 'warning').reduce((c, f) => ({ ...c, [f.severity]: (c[f.severity] ?? 0) + 1 }), {})
 
   return (
     <div className="flex flex-col gap-4">
@@ -698,7 +702,7 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
         <section aria-label="Check" className="flex flex-col gap-1 text-xs">
           <h3 className="font-medium">
             Route check:{' '}
-            {findings.length === 0 ? (
+            {findings.every((f) => f.kind === 'warning') ? (
               <span className="text-emerald-300">no findings</span>
             ) : (
               <span>
@@ -706,17 +710,29 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
               </span>
             )}
           </h3>
-          <ol className="flex max-h-56 flex-col gap-1 overflow-y-auto [scrollbar-width:thin]">
-            {findings.map((f, i) => (
-              <li key={i}>
-                <button type="button" onClick={() => goTo(f.at)} className="text-left hover:underline">
-                  <span className="text-slate-400">Leg {f.leg + 1}: </span>
-                  <span className={SEVERITY[f.severity]}>{f.text}</span>
-                </button>
-              </li>
-            ))}
-          </ol>
-          <p className={note}>Checked against NOAA ENCs at chart datum, with predicted tides at bridges. Planning aid only. Not for navigation.</p>
+          {[findings.filter((f) => f.kind !== 'warning'), findings.filter((f) => f.kind === 'warning')].map((list, w) => (
+            <Fragment key={w}>
+              {w === 1 && (
+                <h3 className="mt-1 font-medium">
+                  Warnings on route: {list.length}
+                  {list.some((f) => f.new) && <span className="text-orange-200">, {list.filter((f) => f.new).length} new</span>}
+                </h3>
+              )}
+              <ol className="flex max-h-56 flex-col gap-1 overflow-y-auto [scrollbar-width:thin]">
+                {list.map((f, i) => (
+                  <li key={i}>
+                    <button type="button" onClick={() => goTo(f.at)} className="text-left hover:underline">
+                      <span className="text-slate-400">Leg {f.leg + 1}: </span>
+                      {f.new && <span className="mr-1 rounded bg-orange-400/20 px-1 text-orange-200">NEW</span>}
+                      <span className={SEVERITY[f.severity]}>{f.text}</span>
+                      {f.eta != null && <span className="text-slate-400"> (in force at {localTime(f.eta * 1000)})</span>}
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </Fragment>
+          ))}
+          <p className={note}>Checked against NOAA ENCs at chart datum, with predicted tides at bridges, and the navigational warnings in force within 2 nm of the cross-track limits at ETA; NEW marks those since this route was last checked. Planning aid only. Not for navigation.</p>
         </section>
       )}
 
