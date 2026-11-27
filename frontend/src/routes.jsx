@@ -3,7 +3,7 @@
 //
 // A route is { name, waypoints, speed, departure, xtd, vessel }. Each waypoint is { lng, lat, name, leg }, and, as in
 // RTZ, its leg is the one that runs to it from the waypoint before: { geometry: 'rhumb' | 'great', speed, xtd }
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { rhumb } from './geo'
 import { currentCondition } from './vessel'
 
@@ -224,37 +224,66 @@ const input = 'rounded border border-slate-700 bg-slate-950 px-1.5 py-1 focus:bo
 const button = 'rounded-lg bg-slate-800 px-2.5 py-1.5 font-medium text-orange-200 hover:bg-slate-700 disabled:opacity-40'
 // the weather routing options' colours on the map: the route as planned keeps the route's orange
 export const OPTION_RGB = { 'Planned route': [251, 146, 60], Fastest: [167, 139, 250], 'Least motion': [52, 211, 153] }
-const SEVERITY = { danger: 'text-red-300', caution: 'text-amber-200', info: 'text-sky-300' }
+export const SEVERITY = { danger: 'text-red-300', caution: 'text-amber-200', info: 'text-sky-300' }
 const course = (deg) => `${String(Math.round(deg) % 360).padStart(3, '0')}°`
-const localTime = (ms) => new Date(ms).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+export const localTime = (ms) => new Date(ms).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 // a datetime-local input's value, in local time
 const forInput = (ms) => (ms == null ? '' : new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16))
 
 // route and setRoute: the one open; mode and setMode: 'edit' (clicks lay waypoints), 'plan' (clicks set a start and
 // end), or null; planEnds: the start and end clicked so far; findings: the last check's, and setFindings; picked: the
 // waypoint picked on the map; goTo([lng, lat]): moves the map there
-// a leg's dynamic under-keel clearance (backend/routes.py ukc), with its working on hover
-function UkcCell({ u, goTo }) {
-  if (!u) return <td />
-  if (u.depth == null) return <td className="text-right text-slate-500" title={u.notes.join('. ')}>–</td>
-  const working = [
-    `Least depth ${u.depth} m (zone ${u.zone}, −${u.doubt} m)`,
-    `tide ${u.tide == null ? 'none' : `+${u.tide} m`} at ${localTime(u.when * 1000)}`,
-    `squat −${u.squat} m at ${u.knots} kn${u.confined ? ' (channel)' : ''}`,
-    `sinkage −${u.sinkage} m`,
-    `net ${u.net} m, ${u.wanted} m wanted`,
-    ...u.notes,
-  ].join('\n')
+const vesselFor = (v) => ({ draught: +v.draught || 0, ukc: +v.ukc || 0, air_draught: v.air_draught === '' || v.air_draught == null ? null : +v.air_draught })
+const forServer = (route) => ({ ...route, weather: undefined, passage: undefined, departure: route.departure != null ? route.departure / 1000 : null })
+
+// the route sailed through the forecast (backend/routes.py voyage): legs' times, motions, UKC, wind on deck, the sun
+export async function sailRoute(route) {
+  const res = await fetch('/api/routes/voyage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ route: forServer(route), vessel: { ...vesselFor(route.vessel), length: route.myVessel?.lbp ?? 150, my: route.myVessel } }),
+  })
+  if (!res.ok) throw new Error((await res.json()).detail ?? 'Forecast could not be loaded')
+  return res.json()
+}
+
+// what the route runs into (backend/routes.py check): the findings, warnings not among those the last check of this
+// route found marked new, and the warnings seen now, to keep with the route
+export async function checkRoute(route) {
+  const res = await fetch('/api/routes/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...forServer(route), vessel: vesselFor(route.vessel) }),
+  })
+  if (!res.ok) throw new Error((await res.json()).detail ?? 'Route check failed')
+  const found = await res.json()
+  const seen = route.warningsSeen
+  return {
+    findings: found.map((f) => (f.kind === 'warning' && seen && !seen.includes(f.id) ? { ...f, new: true } : f)),
+    warningsSeen: found.filter((f) => f.kind === 'warning').map((f) => f.id),
+  }
+}
+
+// a check's findings, each a link to its place on the map
+export function FindingList({ list, goTo }) {
   return (
-    <td className="text-right">
-      <button type="button" title={working} onClick={() => goTo(u.at)} className={`hover:underline ${u.ok ? 'text-emerald-300' : 'text-red-300'}`}>
-        {u.net.toFixed(1)}
-      </button>
-    </td>
+    <ol className="flex max-h-56 flex-col gap-1 overflow-y-auto [scrollbar-width:thin]">
+      {list.map((f, i) => (
+        <li key={i}>
+          <button type="button" onClick={() => goTo(f.at)} className="text-left hover:underline">
+            <span className="text-slate-400">Leg {f.leg + 1}: </span>
+            {f.new && <span className="mr-1 rounded bg-orange-400/20 px-1 text-orange-200">NEW</span>}
+            <span className={SEVERITY[f.severity]}>{f.text}</span>
+            {f.eta != null && <span className="text-slate-400"> (in force at {localTime(f.eta * 1000)})</span>}
+          </button>
+        </li>
+      ))}
+    </ol>
   )
 }
 
-export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanEnds, findings, setFindings, picked, setPicked, goTo, note }) {
+// voyage and setVoyage: the route sailed through the forecast, shared with the Passage panel
+export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanEnds, findings, setFindings, voyage, setVoyage, picked, setPicked, goTo, note }) {
   const [kept, setKept] = useState({})
   const [busy, setBusy] = useState('')
   const [problem, setProblem] = useState('')
@@ -262,7 +291,6 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
   const [portText, setPortText] = useState({ from: '', to: '' })
   const [portHits, setPortHits] = useState([])
   const [vesselList, setVesselList] = useState([])
-  const [voyage, setVoyage] = useState(null) // the route sailed through the forecast (backend/routes.py voyage)
   const endNames = useRef(['Start', 'End'])
   const file = useRef(null)
   const legs = legsOf(route)
@@ -290,7 +318,6 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
     return () => window.removeEventListener('vessels-changed', vessels)
   }, [])
   // a forecast passage is for the route as it was: any change, and it's asked for again
-  useEffect(() => setVoyage(null), [route.waypoints, route.speed, route.departure])
 
   // ports as they're typed, for the lists under the boxes
   const findPorts = async (which, text) => {
@@ -339,13 +366,7 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
     })
   const sail = () =>
     run('Calculating forecast ETA…', async () => {
-      const res = await fetch('/api/routes/voyage', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ route: { ...route, weather: undefined, passage: undefined, departure: route.departure != null ? route.departure / 1000 : null }, vessel: { ...vesselFor(route.vessel), length: route.myVessel?.lbp ?? 150, my: route.myVessel } }),
-      })
-      if (!res.ok) throw new Error((await res.json()).detail ?? 'Forecast could not be loaded')
-      const v = await res.json()
+      const v = await sailRoute(route)
       setVoyage(v)
       if (route.myVessel) setRoute((now) => ({ ...now, passage: { name: 'Planned route', timeline: v.timeline, for: now.waypoints } }))
     })
@@ -402,20 +423,11 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
     setBusy('')
   }
 
-  const vesselFor = (v) => ({ draught: +v.draught || 0, ukc: +v.ukc || 0, air_draught: v.air_draught === '' || v.air_draught == null ? null : +v.air_draught })
   const check = () =>
     run('Checking route…', async () => {
-      const res = await fetch('/api/routes/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...route, departure: route.departure != null ? route.departure / 1000 : null, vessel: vesselFor(route.vessel) }),
-      })
-      if (!res.ok) throw new Error((await res.json()).detail ?? 'Route check failed')
-      // warnings not among those the last check of this route found are marked new; the ones seen are kept with the route
-      const found = await res.json()
-      const seen = route.warningsSeen
-      setFindings(found.map((f) => (f.kind === 'warning' && seen && !seen.includes(f.id) ? { ...f, new: true } : f)))
-      setRoute((now) => ({ ...now, warningsSeen: found.filter((f) => f.kind === 'warning').map((f) => f.id) }))
+      const { findings: found, warningsSeen } = await checkRoute(route)
+      setFindings(found)
+      setRoute((now) => ({ ...now, warningsSeen }))
     })
   const save = () =>
     run('Saving…', async () => {
@@ -573,7 +585,6 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
                 <th className="pl-2 font-normal">Sailing</th>
                 <th className="pl-1 font-normal">kn</th>
                 <th className="text-right font-normal">ETA</th>
-                {voyage?.ukc && <th className="text-right font-normal" title="Net under-keel clearance at the leg's least charted depth">UKC</th>}
               </tr>
             </thead>
             <tbody>
@@ -601,7 +612,6 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
                       <span className={voyage.legs[leg.index - 1].beyond_forecast ? 'text-slate-400' : 'text-sky-200'}>{localTime(voyage.legs[leg.index - 1].arrive * 1000)}</span>
                     ) : leg.eta ? localTime(leg.eta) : '–'}
                   </td>
-                  {voyage?.ukc && <UkcCell u={voyage.ukc[leg.index - 1]} goTo={goTo} />}
                 </tr>
               ))}
             </tbody>
@@ -688,12 +698,6 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
               </button>
             </div>
           )}
-          {voyage?.ukc && (
-            <p className={note}>
-              UKC: least charted depth within the cross-track limits, less its survey error (CATZOC), plus predicted tide, less draught, squat
-              (Barrass, doubled in dredged channels) and wave sinkage; red is under the {route.vessel.ukc || 0} m wanted. Hover a figure for its working.
-            </p>
-          )}
           {voyage && <p className={note}>ETAs in blue include forecast wave and current effects. {voyage.note}</p>}
         </section>
       )}
@@ -710,29 +714,14 @@ export function RoutesPanel({ route, setRoute, mode, setMode, planEnds, setPlanE
               </span>
             )}
           </h3>
-          {[findings.filter((f) => f.kind !== 'warning'), findings.filter((f) => f.kind === 'warning')].map((list, w) => (
-            <Fragment key={w}>
-              {w === 1 && (
-                <h3 className="mt-1 font-medium">
-                  Warnings on route: {list.length}
-                  {list.some((f) => f.new) && <span className="text-orange-200">, {list.filter((f) => f.new).length} new</span>}
-                </h3>
-              )}
-              <ol className="flex max-h-56 flex-col gap-1 overflow-y-auto [scrollbar-width:thin]">
-                {list.map((f, i) => (
-                  <li key={i}>
-                    <button type="button" onClick={() => goTo(f.at)} className="text-left hover:underline">
-                      <span className="text-slate-400">Leg {f.leg + 1}: </span>
-                      {f.new && <span className="mr-1 rounded bg-orange-400/20 px-1 text-orange-200">NEW</span>}
-                      <span className={SEVERITY[f.severity]}>{f.text}</span>
-                      {f.eta != null && <span className="text-slate-400"> (in force at {localTime(f.eta * 1000)})</span>}
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            </Fragment>
-          ))}
-          <p className={note}>Checked against NOAA ENCs at chart datum, with predicted tides at bridges, and the navigational warnings in force within 2 nm of the cross-track limits at ETA; NEW marks those since this route was last checked. Planning aid only. Not for navigation.</p>
+          <FindingList list={findings.filter((f) => f.kind !== 'warning')} goTo={goTo} />
+          {findings.some((f) => f.kind === 'warning') && (
+            <p className="text-slate-300">
+              {findings.filter((f) => f.kind === 'warning').length} navigational warnings on the route
+              {findings.some((f) => f.new) && <span className="text-orange-200">, {findings.filter((f) => f.new).length} new</span>}: see Passage.
+            </p>
+          )}
+          <p className={note}>Checked against NOAA ENCs at chart datum, with predicted tides at bridges. Planning aid only. Not for navigation.</p>
         </section>
       )}
 

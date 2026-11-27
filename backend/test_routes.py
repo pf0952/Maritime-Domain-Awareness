@@ -57,4 +57,12 @@ assert along[1]["text"] == "Military: A (NAVTEX)" and along[0]["text"] == "Opera
 assert along[1]["eta"] > 3600 * 4  # (46 nm at 10 kn before the second leg starts)
 assert len(routes.dedupe_findings(along + [{**along[0], "id": "e"}])) == 3  # (two warnings alike in words are both kept)
 
+# wind on deck: a 20 kn head wind at 12 kn is 32 kn from dead ahead; a beam wind from port comes from 270° off the bow
+# and swings forward with her way; calm with way on is her own speed from ahead
+assert routes.deck_wind(20, 0, 0, 12) == {"speed": 32.0, "relative": 0, "bft": 7}
+beam = routes.deck_wind(20, 270, 0, 12)
+assert beam["speed"] == 23.3 and 270 < beam["relative"] < 315, beam
+assert routes.deck_wind(0, 90, 45, 10) == {"speed": 10.0, "relative": 0, "bft": 3}
+assert routes.deck_wind(None, 90, 0, 10) is None
+
 print("ok")

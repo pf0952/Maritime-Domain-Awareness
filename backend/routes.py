@@ -703,12 +703,18 @@ def voyage(route_: dict, vessel: dict | None = None) -> dict:
             else:
                 beyond = True
             timeline.append({"leg": i, "t": when, "lng": round(here[0], 4), "lat": round(here[1], 4), "heading": round(heading, 1),
-                             "speed": round(sog, 2), "stw": round(stw, 2), "forecast": f})
+                             "speed": round(sog, 2), "stw": round(stw, 2), "forecast": f,
+                             "deck_wind": deck_wind(f.get("wind"), f.get("windFrom"), heading, sog) if f else None})
             when += piece / sog * 3600
         legs.append({"leg": i, "nm": round(total, 2), "order": order, "depart": leg_start, "arrive": when,
                      "speed": round(total / ((when - leg_start) / 3600), 2) if when > leg_start else order,
                      "loss_pct": round(100 * loss_sum / n, 1), "worst_wave": round(worst, 1), "beyond_forecast": beyond})
-    out = {"departure": start, "arrival": when, "legs": legs, "timeline": timeline,
+    if waypoints:
+        import sun
+
+        ends = [{"t": start, "lng": waypoints[0]["lng"], "lat": waypoints[0]["lat"]}, {"t": when, "lng": waypoints[-1]["lng"], "lat": waypoints[-1]["lat"]}]
+        sun_events = sun.events([ends[0], *timeline, ends[1]])
+    out = {"departure": start, "arrival": when, "legs": legs, "timeline": timeline, "sun": sun_events if waypoints else [],
            "note": "Speed loss in waves estimated by rule of thumb, not from sea trials. Beyond the forecast range, ordered speed is used."}
     ship = ship_of(vessel.get("my"))
     if ship:
@@ -718,6 +724,22 @@ def voyage(route_: dict, vessel: dict | None = None) -> dict:
     if vessel.get("draught"):
         out["ukc"] = ukc(route_, vessel, legs, timeline)
     return out
+
+
+BEAUFORT = (1, 4, 7, 11, 17, 22, 28, 34, 41, 48, 56, 64)  # knots: the least wind of each force from 1 to 12
+
+
+def deck_wind(speed: float | None, wind_from: float | None, heading: float, sog: float) -> dict | None:
+    """The wind as it is felt on deck: the true wind less her own way, its speed (kn) and the angle it comes from off
+    her bow (0–360, starboard first), and the Beaufort force of it."""
+    if speed is None or wind_from is None:
+        return None
+    to = math.radians(wind_from + 180)
+    h = math.radians(heading)
+    east, north = speed * math.sin(to) - sog * math.sin(h), speed * math.cos(to) - sog * math.cos(h)
+    felt = math.hypot(east, north)
+    came_from = math.degrees(math.atan2(-east, -north)) % 360
+    return {"speed": round(felt, 1), "relative": round((came_from - heading) % 360), "bft": sum(felt >= b for b in BEAUFORT)}
 
 
 # --- dynamic under-keel clearance: each leg's least depth, less what squat, motion and survey doubt take of it

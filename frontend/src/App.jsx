@@ -14,6 +14,7 @@ import { unpack } from './meshes'
 import { INLAND_WATER_ID, SKYLINE_ID, buildLayers, ROUTE_RGB, FINDING_RGB, miles, trueBearing } from './layers'
 import { ICONS, Section, SideMenu, Toggle } from './menu'
 import { RoutesPanel, legsOf, newRoute, pathsOf } from './routes'
+import { PassagePanel } from './passage'
 import { MotionsBar } from './motions'
 import { FleetView } from './fleet'
 import { VesselTab } from './vessel'
@@ -282,6 +283,9 @@ export default function App() {
   const [routeMode, setRouteMode] = useState(null) // 'edit': clicks lay waypoints; 'plan': clicks set its two ends
   const [planEnds, setPlanEnds] = useState([])
   const [findings, setFindings] = useState(null) // the last check's
+  const [voyage, setVoyage] = useState(null) // the route sailed through the forecast, for Routes and Passage
+  // (for the route as it was: any change, and it's asked for again)
+  useEffect(() => setVoyage(null), [route.waypoints, route.speed, route.departure, route.vessel, route.myVessel])
   const [docReading, setDocReading] = useState(null) // vessel documents being read in the Vessel tab, for the map's chip
   useEffect(() => {
     const seen = (e) => setDocReading(e.detail)
@@ -1545,8 +1549,29 @@ export default function App() {
           setPlanEnds={setPlanEnds}
           findings={findings}
           setFindings={setFindings}
+          voyage={voyage}
+          setVoyage={setVoyage}
           picked={pickedWaypoint}
           setPicked={setPickedWaypoint}
+          goTo={(center) => map.current?.easeTo({ center, zoom: Math.max(map.current.getZoom(), 11), duration: 600 })}
+          note={note}
+        />
+      ),
+    },
+    {
+      id: 'passage',
+      label: 'Passage',
+      title: 'Passage',
+      icon: ICONS.passage,
+      wide: true,
+      body: (
+        <PassagePanel
+          route={route}
+          setRoute={setRoute}
+          voyage={voyage}
+          setVoyage={setVoyage}
+          findings={findings}
+          setFindings={setFindings}
           goTo={(center) => map.current?.easeTo({ center, zoom: Math.max(map.current.getZoom(), 11), duration: 600 })}
           note={note}
         />
